@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch:
 
 jobs:
   publish_to_npm:
@@ -11,14 +12,41 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: "22.x"
           registry-url: "https://registry.npmjs.org"
+          cache: yarn
 
-      - name: Check if version bump
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Check release commit and version bump
         id: check
-        uses: EndBug/version-check@v1.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git show --name-only --pretty="" HEAD^..HEAD | grep -q "^package.json$"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          commit_subject="$(git log -1 --pretty=%s)"
+          if ! [[ "$commit_subject" =~ ^Release[[:space:]][0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          prev_version="$(git show HEAD^:package.json | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{console.log(JSON.parse(d).version)})")"
+          curr_version="$(node -p "require('./package.json').version")"
+          if [ "$prev_version" = "$curr_version" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Log when unchanged
         if: steps.check.outputs.changed != 'true'
@@ -26,7 +54,7 @@ jobs:
 
       - name: Install deps
         if: steps.check.outputs.changed == 'true'
-        run: yarn
+        run: yarn install --frozen-lockfile
         env:
           CI: true
 
@@ -36,14 +64,8 @@ jobs:
         env:
           CI: true
 
-      - name: Set NPM Token
-        if: steps.check.outputs.changed == 'true'
-        uses: filipstefansson/set-npm-token-action@v1
-        with:
-          token: ${{ secrets.NPM_TOKEN }}
-
       - name: Publish new version
         if: steps.check.outputs.changed == 'true'
         run: npm publish
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
